@@ -1,5 +1,5 @@
 import { createReadStream } from "node:fs";
-import { link, mkdir, open, readFile, readdir, realpath, rename, rm, stat } from "node:fs/promises";
+import { link, mkdir, open, readFile, readdir, realpath, rename, rm, stat, utimes } from "node:fs/promises";
 import { dirname, basename, join, resolve, relative, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldLoop } from "node:timers/promises";
@@ -25,6 +25,19 @@ async function optionalJson(path: string): Promise<any> {
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined; throw error; }
 }
 
+// A live process can stop making progress, so its pid alone must not hold a lock forever.
+const LOCK_STALE_MS = 10 * 60000;
+async function lockExpired(path: string): Promise<boolean> {
+  try { return Date.now() - (await stat(path)).mtimeMs > LOCK_STALE_MS; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+}
+async function renewLock(path: string, token: string): Promise<boolean> {
+  if ((await optionalJson(path))?.token !== token) return false;
+  const now = new Date();
+  try { await utimes(path, now, now); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+}
+
 export async function acquireLock(path: string): Promise<string | undefined> {
   const token = randomUUID();
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -42,10 +55,12 @@ export async function acquireLock(path: string): Promise<string | undefined> {
     try { lock = await optionalJson(path); }
     catch (error) { if (error instanceof SyntaxError) return undefined; throw error; }
     if (!lock || !Number.isInteger(lock.pid) || lock.pid <= 0) return undefined;
-    try { process.kill(lock.pid, 0); return undefined; }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") return undefined; }
-    // Serialize stale-owner recovery. This lock uses the same dead-pid rule,
-    // so a process that dies during recovery cannot leave a permanent guard.
+    let alive = true;
+    try { process.kill(lock.pid, 0); }
+    catch (error) { alive = (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+    if (alive && !await lockExpired(path)) return undefined;
+    // Serialize stale-owner recovery. This lock uses the same rules, so a
+    // process that dies or hangs during recovery cannot leave a permanent guard.
     const recoveryPath = `${path}.recovery`;
     const recovery = await acquireLock(recoveryPath);
     if (!recovery) return undefined;
@@ -252,9 +267,11 @@ export async function indexHistory(options: HistoryOptions): Promise<IndexResult
       seen.add(path);
       try {
         const previous = cache.files[path]?.generation === cache.generation ? cache.files[path] : undefined;
+        const readBefore = readFiles;
         const entry = await readIndex(path, previous, timeZone, prices, now, (file, offset) => { readFiles++; options.onRead?.(file, offset); });
         if (entry) { entry.generation = cache.generation; cache.files[path] = entry; }
         else if (cache.files[path]) delete cache.files[path];
+        if (readFiles > readBefore && !await renewLock(lockPath, token)) return { status: "locked", readFiles };
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
       await yieldLoop();
     }
@@ -262,6 +279,7 @@ export async function indexHistory(options: HistoryOptions): Promise<IndexResult
     const snapshot = capSnapshot({ version: 1, producer: "pi-accounts", updatedAt: now, history: buildHistory(cache, root, now) });
     const cacheBytes = Buffer.byteLength(JSON.stringify(cache));
     if (cacheBytes > 32 * 1024 * 1024) throw new Error("Usage index exceeds 32 MiB.");
+    if (!await renewLock(lockPath, token)) return { status: "locked", readFiles };
     await atomicJson(cachePath, cache);
     try { await mkdir(join(options.hubDir, "usage")); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }

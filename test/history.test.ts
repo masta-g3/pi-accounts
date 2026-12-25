@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
@@ -97,7 +97,7 @@ test("lock metadata is complete before the exclusive lock becomes visible", asyn
   await releaseLock(path, token!);
 });
 
-test("locks never steal a live pid, recover dead pids and token-check release", async t => {
+test("locks never steal a fresh lock from a live pid, recover dead pids and token-check release", async t => {
   const f = await fixture(t); const path = join(f.dir, "lock");
   const first = await acquireLock(path); assert.ok(first);
   assert.equal(await acquireLock(path), undefined);
@@ -109,6 +109,34 @@ test("locks never steal a live pid, recover dead pids and token-check release", 
   await releaseLock(path, next!);
   await writeFile(path, JSON.stringify({ pid: process.pid, token: "ancient", startedAt: 1 }));
   assert.equal(await acquireLock(path), undefined);
+});
+
+test("a live owner without progress loses its lock", async t => {
+  const f = await fixture(t); const path = join(f.dir, "lock");
+  const stuck = await acquireLock(path);
+  const old = new Date(Date.now() - 11 * 60000);
+  await utimes(path, old, old);
+  const next = await acquireLock(path);
+  assert.ok(next); assert.notEqual(next, stuck);
+  await releaseLock(path, stuck!);
+  assert.equal(JSON.parse(await readFile(path, "utf8")).token, next);
+  await releaseLock(path, next);
+});
+
+test("indexing progress renews the lock, and an indexer that lost it does not publish", async t => {
+  const f = await fixture(t); const path = join(f.dir, "pi-accounts/usage-index.lock");
+  const fs = await import("node:fs");
+  await writeFile(join(f.root, "two.jsonl"), header() + message());
+  const age = () => { const old = new Date(Date.now() - 5 * 60000); fs.utimesSync(path, old, old); };
+  const ages: number[] = [];
+  await indexHistory({ ...f.options, onRead: () => { ages.push(Date.now() - fs.statSync(path).mtimeMs); age(); } });
+  assert.equal(ages.length, 2); assert.ok(ages[1]! < 60000);
+  await appendFile(f.file, message());
+  const lock = JSON.stringify({ pid: process.pid, token: "next owner", startedAt: Date.now() });
+  const result = await indexHistory({ ...f.options, onRead: () => fs.writeFileSync(path, lock) });
+  assert.equal(result.status, "locked");
+  assert.equal((await f.history()).daily[0].messages, 2);
+  assert.equal(await readFile(path, "utf8"), lock);
 });
 
 test("coalesces across runs and does no work without a Hub dir", async t => {
