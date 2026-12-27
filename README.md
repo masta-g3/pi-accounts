@@ -137,6 +137,6 @@ test/           Isolated tests with synthetic credentials and responses
 
 ## Credits and license
 
-Design reference: HenryQW's [pi-multi-codex](https://github.com/HenryQW/pi-harness/tree/main/extensions/pi-multi-codex). Switching in this package remains manual.
+Design reference: HenryQW's [pi-multi-codex](https://github.com/HenryQW/pi-harness/tree/main/deprecated/pi-multi-codex). Switching in this package remains manual.
 
 [MIT](LICENSE).
