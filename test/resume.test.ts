@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { RESUME_BUFFER_MS, RESUME_JITTER_MS, readAutoResume, resumeAt, writeAutoResume } from "../src/resume.ts";
 
-const usage = (...windows: [label: "5h" | "week", remaining: number, reset: number][]) =>
+const usage = (...windows: [label: "5h" | "week" | "credits", remaining: number, reset: number][]) =>
   ({ windows: windows.map(([label, remaining, reset]) => ({ label, remaining, reset })) });
 
 test("resume waits for the latest exhausted window plus buffer and jitter", () => {
@@ -13,6 +13,9 @@ test("resume waits for the latest exhausted window plus buffer and jitter", () =
   assert.equal(resumeAt(usage(["5h", 0.5, 5000], ["week", 40, 9000]), 1000, () => 0), undefined);
   assert.equal(resumeAt(usage(["5h", 0, 5000], ["week", 40, 9000]), 1000, () => 0), 5000 + RESUME_BUFFER_MS);
   assert.equal(resumeAt(usage(["5h", 0, 5000], ["week", 0, 9000]), 1000, () => 0.5), 9000 + RESUME_BUFFER_MS + RESUME_JITTER_MS / 2);
+  // Credits set the time only when no rate limit is exhausted; if they still block after that reset, the next failure waits for them.
+  assert.equal(resumeAt(usage(["5h", 0, 5000], ["credits", 0, 90000]), 1000, () => 0), 5000 + RESUME_BUFFER_MS);
+  assert.equal(resumeAt(usage(["credits", 0, 90000]), 1000, () => 0), 90000 + RESUME_BUFFER_MS);
   // A reset that already passed resumes from now rather than in the past.
   assert.equal(resumeAt(usage(["5h", 0, 500]), 1000, () => 0), 1000 + RESUME_BUFFER_MS);
 });

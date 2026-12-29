@@ -1,14 +1,24 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import { discoverAndLoadExtensions, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { Model, Provider } from "@earendil-works/pi-ai";
 import codexAccounts from "../src/index.ts";
 import { ADD_ACCOUNT, type PickerChoice } from "../src/picker.ts";
 import { providerFor } from "../src/accounts.ts";
 import { CLAUDE } from "../src/claude.ts";
+
+test("loads through Pi without a local pi-ai, as a git install does", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-accounts-load-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  cpSync(new URL("../src", import.meta.url), join(dir, "src"), { recursive: true });
+  cpSync(new URL("../package.json", import.meta.url), join(dir, "package.json"));
+  const { errors, extensions } = await discoverAndLoadExtensions([join(dir, "src/index.ts")], dir, join(dir, "agent"));
+  assert.deepEqual(errors, []);
+  assert.equal(extensions.length, 1);
+});
 
 type HarnessOptions = {
   hub?: boolean;
@@ -560,7 +570,7 @@ type Timer = { callback: () => void; delay: number; cleared: boolean };
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 
 // Codex account 1 is active; quota reports an exhausted 5h window resetting in one hour unless `remaining` changes.
-async function resumeHarness(t: TestContext, options: { on?: boolean; remaining?: () => number; mode?: "tui" | "rpc" } = {}) {
+async function resumeHarness(t: TestContext, options: { on?: boolean; remaining?: () => number; response?: () => unknown; mode?: "tui" | "rpc" } = {}) {
   // Quota parsing stamps resets with the real clock, so the fake clock starts there.
   let now = Date.now();
   const timers: Timer[] = [];
@@ -576,6 +586,7 @@ async function resumeHarness(t: TestContext, options: { on?: boolean; remaining?
   t.mock.method(globalThis, "fetch", async () => {
     fetches++;
     fetchedAt = Date.now();
+    if (options.response) return Response.json(options.response());
     return Response.json({ rate_limit: {
       primary_window: { limit_window_seconds: 18000, used_percent: 100 - (options.remaining?.() ?? 0), reset_after_seconds: 3600 },
       secondary_window: { limit_window_seconds: 604800, used_percent: 40, reset_after_seconds: 86400 },
@@ -631,6 +642,27 @@ test("an exhausted window arms one resume after the reset, shows it, and sends t
   assert.deepEqual(h.sent, ["Continue where you left off. The usage limit has reset."]);
   assert.doesNotMatch(h.statuses.at(-1)!, /↻ \d/);
   assert.equal(h.switched.length, 0, "auto-resume never switches account or model");
+});
+
+test("a credit reset beyond the longest Node timer is waited for in steps", async t => {
+  const day = 86400000;
+  const h = await resumeHarness(t, { on: true, response: () => ({ rate_limit: null,
+    spend_control: { individual_limit: { remaining_percent: 0, reset_after_seconds: 30 * 86400 } } }) });
+  await h.fail();
+  assert.equal(h.armed()[0].delay, 2 ** 31 - 1);
+  const start = h.now();
+  await h.fire();
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.armed().length, 1);
+  assert.match(h.statuses.at(-1)!, /↻ /);
+  await h.fire();
+  assert.ok(Math.abs(h.now() - start - 30 * day - 90000) < 5000);
+  assert.equal(h.sent.length, 1);
+
+  await h.fail();
+  await h.fire();
+  await h.handlers.get("model_select")?.({}, h.ctx);
+  assert.equal(h.armed().length, 0, "a later step is cancelled too");
 });
 
 test("errors without an exhausted window, aborted runs, completed runs and headless sessions never arm", async t => {

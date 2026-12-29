@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { existsSync } from "node:fs";
-import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
+import type { Provider } from "@earendil-works/pi-ai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { getAgentDir, SettingsManager, type ExtensionAPI, type ExtensionContext, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { NATIVE, activeProviderFor, duration, lastModel, providerFor, readAccounts, resetAt, slotFor, switchTarget, type Account } from "./accounts.ts";
@@ -12,7 +13,7 @@ import { UsageMonitor } from "./monitor.ts";
 import { quotaStatus } from "./status.ts";
 import { hubDirectory, ledgerQuota, publishLimits, readLedger } from "./snapshot.ts";
 import { indexHistory, sessionRoot } from "./history.ts";
-import { RESUME_MAX_ATTEMPTS, RESUME_MESSAGE, readAutoResume, resumeAt, writeAutoResume } from "./resume.ts";
+import { MAX_TIMEOUT_MS, RESUME_MAX_ATTEMPTS, RESUME_MESSAGE, readAutoResume, resumeAt, writeAutoResume } from "./resume.ts";
 
 const kindOf = (provider: string | undefined) => isClaude(provider) ? "claude" : slotFor(provider ?? "") ? "codex" : undefined;
 
@@ -28,7 +29,9 @@ export type AccountsDependencies = {
 export default function accountsExtension(pi: ExtensionAPI, dependencies: AccountsDependencies = {
   readClaudeAccount, readClaudeCredential, now: Date.now, setTimeout, clearTimeout,
 }): void {
-  const native = openaiCodexProvider();
+  // Pi's extension loader resolves providers/all but not the individual provider modules.
+  const native = builtinProviders().find(provider => provider.id === NATIVE) as Provider<"openai-codex-responses"> | undefined;
+  if (!native) throw new Error("This Pi version has no built-in openai-codex provider.");
   const registered = new Set<string>();
   const codexAccounts = () => readAccounts(join(getAgentDir(), "auth.json"));
   const register = (slot: number) => {
@@ -126,11 +129,15 @@ export default function accountsExtension(pi: ExtensionAPI, dependencies: Accoun
     if (at === undefined || generation !== resumeGeneration || !ctx.isIdle()) return;
     cancelResume();
     const armed = resumeGeneration;
-    const timer = dependencies.setTimeout(() => {
-      void fireResume(account, armed).catch(() => sessionContext?.ui.notify("Auto-resume could not continue the session. Check /accounts.", "error"));
-    }, at - now);
-    timer.unref();
-    resume = { timer, at };
+    const wait = (from: number) => {
+      const timer = dependencies.setTimeout(() => {
+        if (at - from > MAX_TIMEOUT_MS) return wait(dependencies.now());
+        void fireResume(account, armed).catch(() => sessionContext?.ui.notify("Auto-resume could not continue the session. Check /accounts.", "error"));
+      }, Math.min(at - from, MAX_TIMEOUT_MS));
+      timer.unref();
+      resume = { timer, at };
+    };
+    wait(now);
     status();
     ctx.ui.notify(`Usage limit reached. Auto-resume at ${resetAt(at, now)} (in ${duration(at - now)}).`, "info");
   };

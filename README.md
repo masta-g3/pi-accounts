@@ -54,7 +54,7 @@ The first Codex account uses `openai-codex`. Added accounts use `openai-codex-ac
 
 Auto-resume is off by default. Press **a** in `/accounts` to turn it on or off. The setting is global: it is saved in `<Pi agent dir>/pi-accounts/config.json` and applies to every TUI session, including tmux subagents that load this package.
 
-When a response ends in an error, the extension takes a new quota reading for the active account. If its 5-hour or weekly limit is exhausted, the session waits for the latest exhausted window to reset, plus one to two minutes, and then sends:
+When a response ends in an error, the extension takes a new quota reading for the active account. If its 5-hour or weekly limit is exhausted, the session waits for the latest exhausted window to reset. If only its credit limit is exhausted, it waits for that reset, which can be weeks away. It then waits another one to two minutes and sends:
 
 ```text
 Continue where you left off. The usage limit has reset.
@@ -70,7 +70,7 @@ A notice shows the local resume time, and the footer shows it as `↻ 14:21` whi
 
 ## Read the bars
 
-Each five-cell bar shows remaining quota, followed by the time until that limit resets: `▰▰▰▰▱ 3h`. Accounts with a 5-hour and a weekly limit show two bars, 5-hour first. Accounts with one limit show one bar. Select an account in `/accounts` to see the exact local reset time.
+Each five-cell bar shows remaining quota, followed by the time until that limit resets: `▰▰▰▰▱ 3h`. Accounts with a 5-hour and a weekly limit show two bars, 5-hour first. A Codex credit limit, used by some ChatGPT business plans, adds a last bar. Accounts with one limit show one bar. Select an account in `/accounts` to see the exact local reset time.
 
 - `●` marks the active account. Inactive accounts are dimmed. No account is marked when another provider is active.
 - Bars turn amber at 25% or less. Exhausted limits show a red reset countdown.

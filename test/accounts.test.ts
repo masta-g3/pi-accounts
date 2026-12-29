@@ -64,6 +64,22 @@ test("supports accounts with only a five-hour quota without inventing a weekly v
   assert.throws(() => parseUsage({ rate_limit: {} }, now), /quota/);
 });
 
+const creditLimit = (over: object = {}) => ({ reached: false, individual_limit: {
+  source: "account_user_spend_controls", unit: "credit", limit: "100000", used: "3000.5", remaining: "96999.5",
+  used_percent: 3, remaining_percent: 97, reset_after_seconds: 1728000, reset_at: now / 1000 + 1728000, ...over,
+} });
+
+test("a Codex credit limit is a quota window, alone or after the rate limits", () => {
+  const usage = parseUsage({ plan_type: "business", rate_limit: null, spend_control: creditLimit() }, now);
+  assert.deepEqual(usage, { tier: "business", windows: [{ label: "credits", remaining: 97, reset: now + 20 * 86400000 }], resets: undefined });
+  assert.deepEqual(usageDetails(usage, now), ["business", "credits 97% left · resets Feb 4 08:00 (in 20d)"]);
+  const both = parseUsage({ rate_limit: { primary_window: window(18000, 25) }, spend_control: creditLimit({ reset_at: undefined }) }, now);
+  assert.deepEqual(both.windows.map(w => [w.label, w.reset - now]), [["5h", 3600000], ["credits", 20 * 86400000]]);
+  assert.throws(() => parseUsage({ rate_limit: null, spend_control: { reached: false, individual_limit: null } }, now), /unrecognized/);
+  assert.throws(() => parseUsage({ rate_limit: null, spend_control: creditLimit({ remaining_percent: 101 }) }, now), /quota/);
+  assert.throws(() => parseUsage({ rate_limit: null }, now), /unrecognized/);
+});
+
 test("expired snapshots are not presented as current quota", () => {
   const usage = parseUsage({ rate_limit: { primary_window: window(18000, 100) } }, now);
   assert.equal(usageText(usage, now + 3600_000), "5h reset · reopen to refresh");

@@ -7,6 +7,8 @@ export const RESUME_MESSAGE = "Continue where you left off. The usage limit has 
 export const RESUME_BUFFER_MS = 60000;
 export const RESUME_JITTER_MS = 60000;
 export const RESUME_MAX_ATTEMPTS = 3;
+/** Node fires a longer setTimeout immediately, so waits beyond about 24.8 days run in steps. */
+export const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 const configPath = (agentDir: string) => join(agentDir, "pi-accounts/config.json");
 
@@ -25,5 +27,7 @@ export async function writeAutoResume(agentDir: string, on: boolean): Promise<vo
 export function resumeAt(usage: Usage | undefined, now: number, random: () => number): number | undefined {
   const exhausted = usage?.windows.filter(window => window.remaining <= 0) ?? [];
   if (!exhausted.length) return undefined;
-  return Math.max(now, ...exhausted.map(window => window.reset)) + RESUME_BUFFER_MS + Math.floor(random() * RESUME_JITTER_MS);
+  // Credits set the time only when no rate limit is exhausted. If they still block after that reset, the next failure waits for them.
+  const rateLimits = exhausted.filter(window => window.label !== "credits");
+  return Math.max(now, ...(rateLimits.length ? rateLimits : exhausted).map(window => window.reset)) + RESUME_BUFFER_MS + Math.floor(random() * RESUME_JITTER_MS);
 }

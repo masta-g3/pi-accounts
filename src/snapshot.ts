@@ -7,6 +7,9 @@ import { acquireLock, releaseLock } from "./history.ts";
 import { mergeQuota } from "./monitor.ts";
 import type { QuotaSnapshot } from "./status.ts";
 
+// The credit limit has no entry because Codex does not report its period length.
+const WINDOW_MS: Partial<Record<QuotaWindow["label"], number>> = { "5h": 18000000, week: 604800000 };
+
 export const hubDirectory = (agentDir: string, env: NodeJS.ProcessEnv = process.env) => resolve(env.PI_AGENT_HUB_DIR || join(agentDir, "pi-agent-hub"));
 export async function hubExists(dir: string): Promise<boolean> {
   try { return (await stat(dir)).isDirectory(); }
@@ -33,7 +36,7 @@ export function limitsSnapshot(accounts: Account[], snapshot: (account: Account)
       ...(state?.error ? { error: state.errorMessage ?? "Quota unavailable." } : {}),
       ...(state?.usage?.resets !== undefined ? { resetCredits: state.usage.resets } : {}),
       windows: (state?.usage?.windows ?? []).map(window => ({ id: window.label, label: window.label,
-        remainingPercent: window.remaining, resetAt: window.reset, durationMs: window.label === "5h" ? 18000000 : 604800000 })),
+        remainingPercent: window.remaining, resetAt: window.reset, ...(WINDOW_MS[window.label] ? { durationMs: WINDOW_MS[window.label] } : {}) })),
     };
   }) };
 }
@@ -57,7 +60,7 @@ export async function readLedger(dir: string): Promise<Map<string, LedgerEntry>>
   for (const item of Array.isArray(value?.accounts) ? value.accounts : []) {
     if (typeof item?.id !== "string" || typeof item.key !== "string" || !finite(item.checkedAt)) continue;
     const windows: QuotaWindow[] = (Array.isArray(item.windows) ? item.windows : [])
-      .filter((window: any) => (window?.id === "5h" || window?.id === "week") && finite(window.remainingPercent) && finite(window.resetAt))
+      .filter((window: any) => (window?.id === "5h" || window?.id === "week" || window?.id === "credits") && finite(window.remainingPercent) && finite(window.resetAt))
       .map((window: any) => ({ label: window.id, remaining: window.remainingPercent, reset: window.resetAt }));
     ledger.set(item.id, { key: item.key, checkedAt: item.checkedAt,
       ...(finite(item.fetchedAt) ? { fetchedAt: item.fetchedAt, usage: { windows,

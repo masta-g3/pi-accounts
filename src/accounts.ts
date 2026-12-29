@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 export const NATIVE = "openai-codex";
 export type Account = { kind: "codex" | "claude"; slot: number; provider: string; label: string; accountId?: string };
 type RecordValue = Record<string, unknown>;
-export type QuotaWindow = { label: "5h" | "week"; remaining: number; reset: number };
+export type QuotaWindow = { label: "5h" | "week" | "credits"; remaining: number; reset: number };
 export type Usage = { tier?: string; windows: QuotaWindow[]; resets?: number };
 
 function record(value: unknown): value is RecordValue {
@@ -92,16 +92,29 @@ export function parseClaudeUsage(value: unknown): Usage {
   return { windows };
 }
 
+function codexReset(entry: RecordValue, now: number): number | undefined {
+  const reset = typeof entry.reset_at === "number" ? entry.reset_at * 1000
+    : typeof entry.reset_after_seconds === "number" ? now + entry.reset_after_seconds * 1000 : NaN;
+  return Number.isFinite(reset) && reset > 0 ? reset : undefined;
+}
+
 export function parseUsage(value: unknown, now = Date.now()): Usage {
-  if (!record(value) || !record(value.rate_limit)) throw new Error("Quota unavailable: unrecognized response.");
+  // Business plans can return a null rate_limit and report a per-user credit limit instead.
+  const rateLimit = record(value) && record(value.rate_limit) ? value.rate_limit : undefined;
+  const creditLimit = record(value) && record(value.spend_control) && record(value.spend_control.individual_limit)
+    ? value.spend_control.individual_limit : undefined;
+  if (!record(value) || (!rateLimit && !creditLimit)) throw new Error("Quota unavailable: unrecognized response.");
   const windows: QuotaWindow[] = [];
   for (const [seconds, label] of [[18000, "5h"], [604800, "week"]] as const) {
-    const entry = Object.values(value.rate_limit).find(v => record(v) && v.limit_window_seconds === seconds);
+    const entry = Object.values(rateLimit ?? {}).find(v => record(v) && v.limit_window_seconds === seconds);
     if (!record(entry) || typeof entry.used_percent !== "number" || !Number.isFinite(entry.used_percent) || entry.used_percent < 0 || entry.used_percent > 100) continue;
-    const reset = typeof entry.reset_at === "number" ? entry.reset_at * 1000
-      : typeof entry.reset_after_seconds === "number" ? now + entry.reset_after_seconds * 1000 : NaN;
-    if (!Number.isFinite(reset) || reset <= 0) continue;
-    windows.push({ label, remaining: 100 - entry.used_percent, reset });
+    const reset = codexReset(entry, now);
+    if (reset !== undefined) windows.push({ label, remaining: 100 - entry.used_percent, reset });
+  }
+  if (creditLimit) {
+    const remaining = creditLimit.remaining_percent;
+    const reset = codexReset(creditLimit, now);
+    if (typeof remaining === "number" && remaining >= 0 && remaining <= 100 && reset !== undefined) windows.push({ label: "credits", remaining, reset });
   }
   if (!windows.length) throw new Error("No supported quota windows returned.");
   const credits = value.rate_limit_reset_credits;
@@ -121,7 +134,8 @@ export function resetAt(reset: number, now: number): string {
   const date = new Date(reset);
   const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
   return date.toDateString() === new Date(now).toDateString() ? time
-    : `${date.toLocaleDateString("en-US", { weekday: "short" })} ${time}`;
+    // A weekday alone is ambiguous a week or more ahead.
+    : `${date.toLocaleDateString("en-US", reset - now < 6 * 86400000 ? { weekday: "short" } : { month: "short", day: "numeric" })} ${time}`;
 }
 
 /** Picker detail: plan tier, then one line per window with its local reset time. */

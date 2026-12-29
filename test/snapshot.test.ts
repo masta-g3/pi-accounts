@@ -59,6 +59,17 @@ test("publishing merges the shared ledger by newest reading per account", async 
   assert.deepEqual(await readLedger(join(hub, "missing")), new Map());
 });
 
+test("a credit limit survives the shared ledger and is published without a period length", async t => {
+  const hub = await mkdtemp(join(tmpdir(), "accounts-credits-"));
+  t.after(() => rm(hub, { recursive: true, force: true }));
+  const codex = { kind: "codex" as const, slot: 1, provider: "openai-codex", label: "a@example.com" };
+  const reading = { usage: { tier: "business", windows: [{ label: "credits" as const, remaining: 97, reset: 9e12 }] }, fetchedAt: 900, checkedAt: 900 };
+  await publishLimits(hub, [codex], () => reading, 1000);
+  assert.deepEqual(JSON.parse(await readFile(join(hub, "usage/pi-accounts-limits.json"), "utf8")).accounts[0].windows,
+    [{ id: "credits", label: "credits", remainingPercent: 97, resetAt: 9e12 }]);
+  assert.deepEqual(ledgerQuota(await readLedger(hub), codex), reading);
+});
+
 test("Claude shares one ledger entry whichever Claude provider a session uses", async t => {
   const hub = await mkdtemp(join(tmpdir(), "accounts-claude-ledger-"));
   t.after(() => rm(hub, { recursive: true, force: true }));
